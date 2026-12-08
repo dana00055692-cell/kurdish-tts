@@ -1,0 +1,8 @@
+fastapi
+uvicorn
+piper-tts
+huggingface_hub
+eng_to_ipa
+numpy
+scipy
+pydantic
