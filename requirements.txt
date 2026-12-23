@@ -6,3 +6,4 @@ eng_to_ipa
 numpy
 scipy
 pydantic
+lameenc
