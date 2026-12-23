@@ -118,27 +118,56 @@ def generate_tts(req: TTSRequest, x_api_key: str = Header(None)):
     if not clean_text:
         raise HTTPException(status_code=400, detail="Empty text")
 
+    # دابەشکردنی دەقەکە لەسەر خاڵ، فاریزە، پرسیار و سەرسوڕمان
+    segments = re.split(r'([،\.؟!؛])', clean_text)
     syn_config = SynthesisConfig(length_scale=1.0, noise_scale=0.667, noise_w_scale=0.8)
-    buf = io.BytesIO()
-    with wave.open(buf, "wb") as wav_file:
-        if hasattr(voice, "synthesize_wav"):
-            voice.synthesize_wav(clean_text, wav_file, syn_config=syn_config)
-        else:
-            voice.synthesize(clean_text, wav_file, length_scale=1.0)
     
-    buf.seek(0)
-    with wave.open(buf, "rb") as w_in:
-        params = w_in.getparams()
-        raw_frames = np.frombuffer(w_in.readframes(w_in.getnframes()), dtype=np.int16)
+    all_frames = []
+    wav_params = None
+
+    for i in range(0, len(segments), 2):
+        chunk = segments[i].strip()
+        punct = segments[i + 1] if i + 1 < len(segments) else ""
         
-    mastered_frames = studio_mastering(raw_frames, params.framerate)
-    pause_sec = 0.30 if req.text.strip().endswith("،") else 0.55
-    silence = np.zeros(int(params.framerate * pause_sec), dtype=np.int16)
-    final_audio = np.concatenate([mastered_frames, silence])
+        if not chunk:
+            continue
+
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wav_file:
+            if hasattr(voice, "synthesize_wav"):
+                voice.synthesize_wav(chunk, wav_file, syn_config=syn_config)
+            else:
+                voice.synthesize(chunk, wav_file, length_scale=1.0)
+        
+        buf.seek(0)
+        with wave.open(buf, "rb") as w_in:
+            if wav_params is None:
+                wav_params = w_in.getparams()
+            frames = np.frombuffer(w_in.readframes(w_in.getnframes()), dtype=np.int16)
+            all_frames.append(frames)
+
+        # دانانی بێدەنگی سروشتی بەپێی نیشانەی خاڵبەندییەکە
+        if punct == "،":
+            pause_sec = 0.28
+        elif punct in [".", "؟", "!", "؛"]:
+            pause_sec = 0.52
+        else:
+            pause_sec = 0.35
+            
+        silence = np.zeros(int(wav_params.framerate * pause_sec), dtype=np.int16)
+        all_frames.append(silence)
+
+    if not all_frames or wav_params is None:
+        raise HTTPException(status_code=400, detail="No valid text to synthesize")
+
+    combined_frames = np.concatenate(all_frames)
+    mastered_frames = studio_mastering(combined_frames, wav_params.framerate)
     
     out_buf = io.BytesIO()
     with wave.open(out_buf, "wb") as w_out:
-        w_out.setparams(params)
-        w_out.writeframes(final_audio.tobytes())
+        w_out.setnchannels(wav_params.nchannels)
+        w_out.setsampwidth(wav_params.sampwidth)
+        w_out.setframerate(wav_params.framerate)
+        w_out.writeframes(mastered_frames.tobytes())
         
     return Response(content=out_buf.getvalue(), media_type="audio/wav")
